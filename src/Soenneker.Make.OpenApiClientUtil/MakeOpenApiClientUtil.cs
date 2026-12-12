@@ -17,6 +17,7 @@ namespace Soenneker.Make.OpenApiClientUtil;
 /// <inheritdoc cref="IMakeOpenApiClientUtil" />
 public sealed class MakeOpenApiClientUtil : IMakeOpenApiClientUtil
 {
+    private volatile string? _lastConnectionKey;
     private readonly SingletonDictionary<MakeOpenApiClient> _clients;
     private readonly IMakeOpenApiHttpClient _httpClientUtil;
     private readonly IConfiguration _configuration;
@@ -58,9 +59,21 @@ public sealed class MakeOpenApiClientUtil : IMakeOpenApiClientUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
 
-        string normalizedBaseUrl = new Uri(baseUrl, UriKind.Absolute).AbsoluteUri.TrimEnd('/');
+        if (apiKey.Contains('\0'))
+            throw new ArgumentException("A credential cannot contain the connection key separator.", nameof(apiKey));
 
-        return _clients.Get(CreateConnectionKey(apiKey, normalizedBaseUrl), cancellationToken);
+        // Compare against the existing dictionary key before allocating a URI and a new composite string.
+        string? key = _lastConnectionKey;
+        if (key is null || key.Length <= apiKey.Length || key[apiKey.Length] != '\0' ||
+            !key.AsSpan(0, apiKey.Length).SequenceEqual(apiKey) ||
+            !key.AsSpan(apiKey.Length + 1).SequenceEqual(baseUrl.AsSpan().TrimEnd('/')))
+        {
+            string normalizedBaseUrl = new Uri(baseUrl, UriKind.Absolute).AbsoluteUri.TrimEnd('/');
+            key = CreateConnectionKey(apiKey, normalizedBaseUrl);
+            _lastConnectionKey = key;
+        }
+
+        return _clients.Get(key, cancellationToken);
     }
 
     private static string CreateConnectionKey(string apiKey, string baseUrl) => string.Concat(apiKey, "\0", baseUrl);
@@ -74,11 +87,13 @@ public sealed class MakeOpenApiClientUtil : IMakeOpenApiClientUtil
 
     public void Dispose()
     {
+        _lastConnectionKey = null;
         _clients.Dispose();
     }
 
     public ValueTask DisposeAsync()
     {
+        _lastConnectionKey = null;
         return _clients.DisposeAsync();
     }
 }
